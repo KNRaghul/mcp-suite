@@ -1,8 +1,8 @@
-"""CLI: python -m servers.auto_healer [options] -- <upstream command> [upstream args...]
+"""CLI: python -m mcp_suite.servers.auto_healer [options] -- <upstream command> [upstream args...]
 
 Examples:
-    python -m servers.auto_healer -- python examples/dummy_upstream_server.py
-    python -m servers.auto_healer --model-id qwen3:4b --transport streamable-http --port 8101 \\
+    python -m mcp_suite.servers.auto_healer -- python examples/dummy_upstream_server.py
+    python -m mcp_suite.servers.auto_healer --model-id qwen3:4b --transport streamable-http --port 8101 \\
         -- npx -y @modelcontextprotocol/server-filesystem /tmp
 """
 
@@ -14,9 +14,9 @@ import shlex
 import sys
 from pathlib import Path
 
-from servers.auto_healer.proxy import HealerConfig, build_server
-from shared.db import default_data_dir
-from shared.transport import add_transport_args, serve
+from mcp_suite.servers.auto_healer.proxy import HealerConfig, build_server
+from mcp_suite.shared.db import default_data_dir
+from mcp_suite.shared.transport import add_transport_args, serve
 
 
 def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
@@ -79,6 +79,19 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
         default=30.0,
         help="Seconds to wait for a crashed upstream to come back.",
     )
+    parser.add_argument(
+        "--max-restarts",
+        type=int,
+        default=5,
+        help="Circuit breaker: restarts allowed within --restart-window before failing fast "
+        "(0 disables the breaker).",
+    )
+    parser.add_argument(
+        "--restart-window",
+        type=float,
+        default=60.0,
+        help="Circuit breaker window in seconds; an open breaker also stays open this long.",
+    )
     args = parser.parse_args(own)
     if not upstream and args.upstream:
         upstream = shlex.split(args.upstream)
@@ -102,6 +115,8 @@ def main(argv: list[str] | None = None) -> None:
         local_validation=not args.no_local_validation,
         telemetry_days=args.telemetry_days,
         restart_timeout_s=args.restart_timeout,
+        max_restarts=args.max_restarts,
+        restart_window_s=args.restart_window,
     )
     serve(build_server(config), args)
 

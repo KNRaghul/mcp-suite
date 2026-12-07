@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-suite"
-version = "0.2.0"
-description = "Three production MCP servers: tool-call auto-healer proxy, tiered-privacy handoff bridge, hardware-aware local batch queue."
+dynamic = ["version"]
+description = "Four production MCP servers: tool-call auto-healer proxy, tiered-privacy handoff bridge, hardware-aware local batch queue, read-only PII-redacting SQL guard."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "KNRaghul" }]
-keywords = ["mcp", "model-context-protocol", "claude", "ollama", "vllm", "llm", "privacy", "tool-calling"]
+keywords = ["mcp", "model-context-protocol", "claude", "ollama", "vllm", "llm", "privacy", "tool-calling", "sql"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -32,6 +32,7 @@ dependencies = [
     "jsonschema>=4.22",
     "psutil>=6.0",
     "pydantic>=2.8",
+    "sqlglot>=25",
     "starlette>=0.37",
     "uvicorn>=0.30",
 ]
@@ -45,8 +46,12 @@ Changelog = "https://github.com/KNRaghul/mcp-suite/blob/main/CHANGELOG.md"
 [project.optional-dependencies]
 # Encryption at rest for the privacy handoff DB (enabled by setting HANDOFF_KEY).
 encryption = ["cryptography>=42"]
+# Optional sql_guard backends (SQLite needs nothing extra).
+postgres = ["psycopg[binary]>=3.1"]
+mysql = ["pymysql>=1.1"]
 dev = [
     "cryptography>=42",
+    "hypothesis>=6.100",
     "mypy>=1.11",
     "pytest>=8.2",
     "pytest-asyncio>=0.24",
@@ -56,12 +61,17 @@ dev = [
 ]
 
 [project.scripts]
-mcp-auto-healer = "servers.auto_healer.__main__:main"
-mcp-privacy-handoff = "servers.privacy_handoff.__main__:main"
-mcp-local-batch = "servers.local_batch.__main__:main"
+mcp-auto-healer = "mcp_suite.servers.auto_healer.__main__:main"
+mcp-privacy-handoff = "mcp_suite.servers.privacy_handoff.__main__:main"
+mcp-local-batch = "mcp_suite.servers.local_batch.__main__:main"
+mcp-handoff-keytool = "mcp_suite.servers.privacy_handoff.keytool:main"
+mcp-sql-guard = "mcp_suite.servers.sql_guard.__main__:main"
+
+[tool.hatch.version]
+path = "src/mcp_suite/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["shared", "servers"]
+packages = ["src/mcp_suite"]
 
 [tool.ruff]
 line-length = 100
@@ -80,17 +90,18 @@ ignore = ["RUF001", "E501"]  # line length is owned by `ruff format`
 python_version = "3.11"
 strict = true
 warn_unreachable = true
-packages = ["servers", "shared"]
+mypy_path = "src"
+files = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["uvicorn.*"]
+module = ["uvicorn.*", "psycopg.*", "pymysql.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = ["src", "."]
 markers = [
     "live_ollama: requires a running local Ollama with the test model installed",
 ]

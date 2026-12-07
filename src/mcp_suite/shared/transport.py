@@ -30,12 +30,20 @@ from typing import Any
 
 import anyio
 from mcp.server import Server
+from mcp.server.caching import CacheableMethod, CacheHint
 from mcp.server.mcpserver import MCPServer
 from mcp.server.stdio import stdio_server
 
-from shared.log import configure_logging, get_logger
+from mcp_suite.shared.log import TraceLogMiddleware, configure_logging, get_logger
 
-log = get_logger("shared.transport")
+log = get_logger("mcp_suite.shared.transport")
+
+# 2026-07-28 caching hints for servers whose tool/prompt/resource lists never change while
+# the process runs. "private": a cached list is reused only within one authorization context.
+STATIC_LIST_CACHE_HINTS: dict[CacheableMethod, CacheHint] = {
+    method: CacheHint(ttl_ms=300_000, scope="private")
+    for method in ("tools/list", "prompts/list", "resources/list", "resources/templates/list")
+}
 
 
 def add_transport_args(parser: argparse.ArgumentParser, default_port: int) -> None:
@@ -121,6 +129,7 @@ async def _serve_stdio(server: Server[Any]) -> None:
 def serve(server: Server[Any] | MCPServer[Any], args: argparse.Namespace) -> None:
     """Run `server` on the transport selected by `args` (blocking)."""
     configure_logging(args.log_level)
+    server.middleware.append(TraceLogMiddleware())
     if args.transport == "stdio":
         log.info("serving %s over stdio", server.name)
         # MCPServer wraps a low-level Server; run that directly so the guarded wire is used.

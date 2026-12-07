@@ -40,18 +40,33 @@ def _wait_for_port(port: int, proc: subprocess.Popen[bytes], timeout: float = 20
 def _server_cmd(name: str, tmp: Path) -> tuple[list[str], str, dict[str, object]]:
     if name == "auto_healer":
         return (
-            ["-m", "servers.auto_healer", "--db", str(tmp / "h.db"), "--", PY, DUMMY_UPSTREAM],
+            [
+                "-m",
+                "mcp_suite.servers.auto_healer",
+                "--db",
+                str(tmp / "h.db"),
+                "--",
+                PY,
+                DUMMY_UPSTREAM,
+            ],
             "search",
             {"qeury": "http", "limit": "2"},
         )
     if name == "privacy_handoff":
         return (
-            ["-m", "servers.privacy_handoff", "--mode", "cloud", "--db", str(tmp / "p.db")],
+            [
+                "-m",
+                "mcp_suite.servers.privacy_handoff",
+                "--mode",
+                "cloud",
+                "--db",
+                str(tmp / "p.db"),
+            ],
             "create_or_update_task",
             {"goal": "over http"},
         )
     return (
-        ["-m", "servers.local_batch", "--output-dir", str(tmp / "b")],
+        ["-m", "mcp_suite.servers.local_batch", "--output-dir", str(tmp / "b")],
         "get_local_capacity",
         {"max_parallel": 1},
     )
@@ -115,7 +130,14 @@ async def test_http_bearer_auth_rejects_missing_token_and_accepts_valid(tmp_path
     from mcp.shared._httpx_utils import create_mcp_http_client
 
     port = _free_port()
-    args = ["-m", "servers.privacy_handoff", "--mode", "cloud", "--db", str(tmp_path / "p.db")]
+    args = [
+        "-m",
+        "mcp_suite.servers.privacy_handoff",
+        "--mode",
+        "cloud",
+        "--db",
+        str(tmp_path / "p.db"),
+    ]
     stderr_log = (tmp_path / "stderr.log").open("wb")
     proc = _start_http_server([*args, "--auth-token", "s3cret-token"], port, stderr_log)
     url = f"http://127.0.0.1:{port}/mcp"
@@ -143,7 +165,15 @@ async def test_http_bearer_auth_rejects_missing_token_and_accepts_valid(tmp_path
 
 
 def test_local_mode_refuses_public_bind_without_token(tmp_path: Path) -> None:
-    cmd = [PY, "-m", "servers.privacy_handoff", "--mode", "local", "--db", str(tmp_path / "p.db")]
+    cmd = [
+        PY,
+        "-m",
+        "mcp_suite.servers.privacy_handoff",
+        "--mode",
+        "local",
+        "--db",
+        str(tmp_path / "p.db"),
+    ]
     cmd += ["--transport", "streamable-http", "--host", "0.0.0.0", "--port", str(_free_port())]
     done = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=30, env=_no_token_env())
     assert done.returncode == 2

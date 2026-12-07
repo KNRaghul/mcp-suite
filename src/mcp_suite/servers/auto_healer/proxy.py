@@ -26,7 +26,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import anyio
 import mcp_types as types
@@ -40,13 +40,13 @@ from mcp.server import Server, ServerRequestContext
 from mcp.server.session import ServerSession
 from mcp.shared.exceptions import MCPError
 
-from servers.auto_healer.errors import compress_error, hint_from_validation_error
-from servers.auto_healer.repair import Repair, heal_arguments, match_name
-from servers.auto_healer.telemetry import CallStatus, TelemetryStore
-from servers.auto_healer.upstream import ListChangedKind, Upstream, UpstreamUnavailable
-from shared.log import get_logger
+from mcp_suite import __version__
+from mcp_suite.servers.auto_healer.errors import compress_error, hint_from_validation_error
+from mcp_suite.servers.auto_healer.repair import Repair, heal_arguments, match_name
+from mcp_suite.servers.auto_healer.telemetry import CallStatus, TelemetryStore
+from mcp_suite.servers.auto_healer.upstream import ListChangedKind, Upstream, UpstreamUnavailable
+from mcp_suite.shared.log import get_logger, trace_fields
 
-__version__ = "0.2.0"
 log = get_logger("auto_healer")
 
 TELEMETRY_TOOL_NAME = "get_healer_telemetry"
@@ -88,6 +88,8 @@ class HealerConfig:
     local_validation: bool = True  # False: skip jsonschema pre-validation, let upstream decide
     telemetry_days: float | None = None  # prune telemetry rows older than this (None = keep all)
     restart_timeout_s: float = 30.0
+    max_restarts: int = 5  # circuit breaker: restarts allowed per window (<= 0 disables)
+    restart_window_s: float = 60.0
 
 
 @dataclass
@@ -221,7 +223,14 @@ def build_server(config: HealerConfig) -> Server[ProxyState]:
                 except Exception as exc:  # the client may be gone; never break the proxy
                     log.debug("could not forward %s list_changed: %s", kind, exc)
 
-        upstream = Upstream(params, client_info, on_list_changed, config.restart_timeout_s)
+        upstream = Upstream(
+            params,
+            client_info,
+            on_list_changed,
+            config.restart_timeout_s,
+            max_restarts=config.max_restarts,
+            restart_window_s=config.restart_window_s,
+        )
         try:
             async with anyio.create_task_group() as tg:
                 try:
@@ -386,7 +395,9 @@ def build_server(config: HealerConfig) -> Server[ProxyState]:
             record(tool.name, "failed", "upstream", hint)
             return _error_result(hint, repairs)
         try:
-            result = await session.call_tool(tool.name, healed.arguments)
+            # Forward only the W3C trace-context keys so the upstream joins the same trace.
+            trace = cast(types.RequestParamsMeta, trace_fields(params.meta)) or None
+            result = await session.call_tool(tool.name, healed.arguments, meta=trace)
         except MCPError as exc:
             if exc.code != types.CONNECTION_CLOSED and not state.upstream.dead:
                 raw = exc.message or type(exc).__name__

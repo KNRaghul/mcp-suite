@@ -1,4 +1,4 @@
-"""CLI: python -m servers.local_batch [--backend ollama|openai] [--base-url URL] [transport flags]"""
+"""CLI: python -m mcp_suite.servers.local_batch [--backend ollama|openai] [--base-url URL] [transport flags]"""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ import os
 import sys
 from pathlib import Path
 
-from servers.local_batch.server import BatchServerConfig, build_server
-from shared.db import default_data_dir
-from shared.transport import add_transport_args, serve
+from mcp_suite.servers.local_batch.server import BatchServerConfig, build_server
+from mcp_suite.shared.db import default_data_dir
+from mcp_suite.shared.transport import add_transport_args, serve
 
 
 def main(argv: list[str] | None = None) -> None:

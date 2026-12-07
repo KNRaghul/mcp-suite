@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def params(mode: str, db: Path) -> StdioServerParameters:
     return StdioServerParameters(
         command=sys.executable,
-        args=["-m", "servers.privacy_handoff", "--mode", mode, "--db", str(db)],
+        args=["-m", "mcp_suite.servers.privacy_handoff", "--mode", mode, "--db", str(db)],
         cwd=str(ROOT),
     )
 

@@ -30,7 +30,7 @@ async def main() -> None:
     out_dir = Path(tempfile.mkdtemp())
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "servers.local_batch", "--output-dir", str(out_dir)],
+        args=["-m", "mcp_suite.servers.local_batch", "--output-dir", str(out_dir)],
         cwd=str(ROOT),
     )
     async with stdio_client(params) as (r, w), ClientSession(r, w) as session:

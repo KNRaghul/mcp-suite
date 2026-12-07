@@ -1,7 +1,7 @@
 """local_batch v0.2: crash-safe streaming, resume, progress and background jobs.
 
 Library-level tests use an in-process scripted backend. Server-level tests run the real
-`servers.local_batch` stdio subprocess against a small HTTP stand-in that speaks the subset of
+`mcp_suite.servers.local_batch` stdio subprocess against a small HTTP stand-in that speaks the subset of
 the Ollama API the server uses, so timing, cancellation and restarts are deterministic and
 independent of a live model (the live-Ollama path is covered in test_local_batch_batch.py).
 """
@@ -28,8 +28,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from servers.local_batch.backends import GenerationRequest
-from servers.local_batch.batch import (
+from mcp_suite.servers.local_batch.backends import GenerationRequest
+from mcp_suite.servers.local_batch.batch import (
     BatchInputError,
     batch_paths,
     load_partial,
@@ -184,7 +184,7 @@ def fake_ollama() -> Iterator[FakeOllama]:
 
 @asynccontextmanager
 async def batch_server(url: str, out: Path) -> AsyncIterator[ClientSession]:
-    args = ["-m", "servers.local_batch", "--base-url", url, "--default-model", "fake:1b"]
+    args = ["-m", "mcp_suite.servers.local_batch", "--base-url", url, "--default-model", "fake:1b"]
     params = StdioServerParameters(
         command=PY, args=[*args, "--output-dir", str(out)], cwd=str(ROOT)
     )
@@ -210,7 +210,7 @@ async def _wait_status(session: ClientSession, batch_id: str, want: str) -> dict
             status = res.structured_content
             assert status is not None
             if status["status"] == want:
-                return status
+                return dict(status)
             await anyio.sleep(0.1)
 
 
@@ -225,7 +225,7 @@ async def test_run_verified_batch_sends_progress(fake_ollama: FakeOllama, tmp_pa
             "run_verified_batch", _job_args(3), progress_callback=on_progress
         )
         assert not res.is_error, text_of(res)
-        assert res.structured_content["counts"]["ok"] == 3  # type: ignore[index]
+        assert res.structured_content["counts"]["ok"] == 3
     assert [u[:2] for u in updates] == [(1, 3), (2, 3), (3, 3)]
     assert updates[-1][2] == "3/3 items (last: ok)"
 
@@ -239,11 +239,13 @@ async def test_start_batch_runs_in_background_and_reports_summary(
         assert time.monotonic() - started < 0.9  # returned before 4 x 0.25s of inference
         job = res.structured_content
         assert job is not None and job["status"] == "running" and job["total"] == 4
+        assert job["task"]["status"] == "working" and job["task"]["pollInterval"] == 1000
+        assert job["task"]["taskId"] == job["batch_id"] and job["task"]["ttl"] is None
         done = await _wait_status(session, job["batch_id"], "done")
         assert done["completed"] == 4 and done["counts"]["ok"] == 4
         assert done["summary"]["output_path"].endswith(f"{job['batch_id']}.jsonl")
         rows = await session.call_tool("read_batch_results", {"batch_id": job["batch_id"]})
-        assert rows.structured_content["returned"] == 4  # type: ignore[index]
+        assert rows.structured_content["returned"] == 4
 
 
 async def test_cancel_then_resume_after_restart(fake_ollama: FakeOllama, tmp_path: Path) -> None:
@@ -262,12 +264,15 @@ async def test_cancel_then_resume_after_restart(fake_ollama: FakeOllama, tmp_pat
                     break
                 await anyio.sleep(0.05)
         partial_rows = await session.call_tool("read_batch_results", {"batch_id": batch_id})
-        assert partial_rows.structured_content["partial"] is True  # type: ignore[index]
+        assert partial_rows.structured_content["partial"] is True
         cancelled = (
             await session.call_tool("cancel_batch", {"batch_id": batch_id})
         ).structured_content
         assert cancelled is not None and cancelled["status"] == "cancelled"
         assert "resume_batch_id" in cancelled["resume_hint"]
+        assert cancelled["task"]["status"] == "cancelled"
+        assert cancelled["task"]["taskId"] == batch_id
+        assert cancelled["task"]["pollInterval"] is None
         done_before = cancelled["completed"]
         assert 2 <= done_before < 8
 
@@ -278,6 +283,9 @@ async def test_cancel_then_resume_after_restart(fake_ollama: FakeOllama, tmp_pat
         ).structured_content
         assert status is not None and status["status"] == "interrupted"
         assert status["completed"] == done_before and status["total"] == 8
+        task = status["task"]
+        assert task["status"] == "failed" and "resumable" in task["statusMessage"]
+        assert task["createdAt"] <= task["lastUpdatedAt"]
         mismatch = await session.call_tool(
             "start_batch", {**_job_args(7), "resume_batch_id": batch_id}
         )
@@ -289,6 +297,8 @@ async def test_cancel_then_resume_after_restart(fake_ollama: FakeOllama, tmp_pat
         done = await _wait_status(session, batch_id, "done")
         assert done["summary"]["resumed_items"] == done_before
         assert done["summary"]["counts"]["ok"] == 8
+        assert done["task"]["status"] == "completed"
+        assert done["task"]["statusMessage"] == "8/8 items"
         indices = [
             json.loads(line)["index"]
             for line in (tmp_path / f"{batch_id}.jsonl").read_text().splitlines()

@@ -103,6 +103,24 @@ Returns `{batch_id, status, completed, total, counts, concurrency_used, elapsed_
 found on disk: `done` if the JSONL exists, or `interrupted` with `completed`/`total` if only
 partial rows exist.
 
+`start_batch`, `get_batch_status` and `cancel_batch` also return a `task` object in the MCP
+task shape, so task-aware clients can poll it generically:
+
+```json
+"task": {"taskId": "b-…", "status": "working", "statusMessage": "12/40 items",
+         "createdAt": "2026-12-07T10:00:00.000+00:00",
+         "lastUpdatedAt": "2026-12-07T10:00:09.412+00:00",
+         "ttl": null, "pollInterval": 1000}
+```
+
+| Batch `status` | `task.status` |
+|---|---|
+| `running` | `working` (with `pollInterval: 1000`) |
+| `done` | `completed` |
+| `failed` | `failed` (message includes the error) |
+| `cancelled` | `cancelled` |
+| `interrupted` | `failed`, with `resumable with resume_batch_id=…` in the message |
+
 ### `cancel_batch`
 | Arg | Type |
 |---|---|
@@ -169,7 +187,7 @@ claude mcp add --transport http local-batch http://127.0.0.1:8103/mcp \
 import sys, anyio
 from mcp import ClientSession, StdioServerParameters, stdio_client
 
-params = StdioServerParameters(command=sys.executable, args=["-m", "servers.local_batch"])
+params = StdioServerParameters(command=sys.executable, args=["-m", "mcp_suite.servers.local_batch"])
 schema = {
     "type": "object",
     "required": ["sentiment"],

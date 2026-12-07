@@ -9,11 +9,12 @@ real `mcp.client.stdio.stdio_client` session drives it, so the bytes can be audi
 from __future__ import annotations
 
 import contextlib
+import io
 import signal
 import subprocess
 import sys
 import threading
-from typing import IO
+from typing import IO, cast
 
 
 def main() -> int:
@@ -21,7 +22,7 @@ def main() -> int:
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     assert proc.stdin is not None and proc.stdout is not None
     child_in: IO[bytes] = proc.stdin
-    child_out: IO[bytes] = proc.stdout
+    child_out = cast(io.BufferedReader, proc.stdout)
 
     def forward_signal(signum: int, _frame: object) -> None:
         proc.send_signal(signum)
@@ -31,7 +32,7 @@ def main() -> int:
 
     def pump_stdin() -> None:
         try:
-            while chunk := sys.stdin.buffer.read1(65536):
+            while chunk := cast(io.BufferedReader, sys.stdin.buffer).read1(65536):
                 child_in.write(chunk)
                 child_in.flush()
         except (BrokenPipeError, ValueError, OSError):

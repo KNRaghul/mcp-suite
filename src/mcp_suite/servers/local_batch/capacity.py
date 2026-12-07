@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 import psutil
 
-from shared.log import get_logger
+from mcp_suite.shared.log import get_logger
 
 log = get_logger("local_batch.capacity")
 MIB = 1024 * 1024

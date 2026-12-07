@@ -9,8 +9,8 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 from pydantic import BaseModel, ValidationError
 
-from servers.auto_healer.errors import compress_error, hint_from_validation_error
-from servers.auto_healer.repair import heal_arguments, match_name
+from mcp_suite.servers.auto_healer.errors import compress_error, hint_from_validation_error
+from mcp_suite.servers.auto_healer.repair import heal_arguments, match_name
 
 SEARCH_SCHEMA: dict[str, Any] = {
     "type": "object",

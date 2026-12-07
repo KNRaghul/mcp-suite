@@ -36,8 +36,13 @@ from jsonschema import Draft202012Validator, SchemaError
 from jsonschema.exceptions import best_match
 from jsonschema.validators import validator_for
 
-from servers.local_batch.backends import Backend, BackendError, FormatMode, GenerationRequest
-from shared.log import get_logger
+from mcp_suite.servers.local_batch.backends import (
+    Backend,
+    BackendError,
+    FormatMode,
+    GenerationRequest,
+)
+from mcp_suite.shared.log import get_logger
 
 log = get_logger("local_batch.batch")
 
@@ -254,9 +259,6 @@ class BatchRunner:
             return ItemResult(index, item, "null_filled", filled, attempts, errors, latency, raw)
         return ItemResult(index, item, "anomaly", None, attempts, errors, latency, raw)
 
-    async def run(self, items: list[Any]) -> list[ItemResult]:
-        return list(await asyncio.gather(*(self.run_item(i, it) for i, it in enumerate(items))))
-
 
 def write_jsonl(results: list[ItemResult], output_dir: Path, batch_id: str) -> Path:
     """Atomically write one JSON object per item to `<output_dir>/<batch_id>.jsonl`."""
@@ -268,63 +270,6 @@ def write_jsonl(results: list[ItemResult], output_dir: Path, batch_id: str) -> P
             fh.write(json.dumps(result.record(), ensure_ascii=False) + "\n")
     os.replace(tmp, final)
     return final
-
-
-async def run_verified_batch(
-    *,
-    items: list[Any],
-    config: BatchConfig,
-    backend: Backend,
-    concurrency: int,
-    output_dir: Path,
-    capacity: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Execute a batch and return the compact summary handed back to the calling LLM."""
-    if not items:
-        raise BatchInputError("items must be a non-empty list")
-    runner = BatchRunner(backend, config, concurrency)
-    batch_id = f"batch-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    started = time.perf_counter()
-    results = await runner.run(items)
-    elapsed = time.perf_counter() - started
-    path = write_jsonl(results, output_dir, batch_id)
-
-    counts = {s: 0 for s in ("ok", "retried_ok", "null_filled", "anomaly")}
-    for r in results:
-        counts[r.status] += 1
-    anomalies = [
-        {
-            "index": r.index,
-            "status": r.status,
-            "attempts": r.attempts,
-            "last_error": r.errors[-1] if r.errors else None,
-        }
-        for r in results
-        if r.status in ("null_filled", "anomaly")
-    ]
-    latencies = [r.latency_ms for r in results if r.attempts]
-    summary: dict[str, Any] = {
-        "batch_id": batch_id,
-        "backend": backend.name,
-        "model": config.model,
-        "total": len(items),
-        "counts": counts,
-        "success_rate": round((counts["ok"] + counts["retried_ok"]) / len(items), 4),
-        "total_attempts": sum(r.attempts for r in results),
-        "concurrency_used": runner.concurrency,
-        "peak_in_flight": runner.peak_in_flight,
-        "elapsed_s": round(elapsed, 2),
-        "avg_item_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else None,
-        "fallback_mode": config.fallback_mode,
-        "output_path": str(path),
-        "anomalies": anomalies[:MAX_ANOMALIES_RETURNED],
-        "anomalies_truncated": len(anomalies) > MAX_ANOMALIES_RETURNED,
-    }
-    if capacity is not None:
-        summary["safe_concurrency"] = capacity.get("safe_concurrency")
-        summary["accelerator"] = capacity.get("accelerator")
-    log.info("batch %s: %d items, %s, %.1fs -> %s", batch_id, len(items), counts, elapsed, path)
-    return summary
 
 
 def read_jsonl(

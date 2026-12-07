@@ -106,6 +106,12 @@ def crash_server(exit_code: int = 3, delay_s: float = 0.0) -> str:
 
 
 @mcp.tool()
+def echo_meta(ctx: Context) -> str:
+    """Return the `_meta` this call arrived with (trace-propagation tests)."""
+    return json.dumps(dict(ctx.request_context.meta or {}), sort_keys=True, default=str)
+
+
+@mcp.tool()
 async def add_dynamic_tool(name: str, ctx: Context) -> str:
     """Register a new echo tool called `name` and send notifications/tools/list_changed."""
 
@@ -132,7 +138,7 @@ def triage(ticket_id: str) -> str:
 if __name__ == "__main__":
     import argparse
 
-    from shared.transport import add_transport_args, serve
+    from mcp_suite.shared.transport import add_transport_args, serve
 
     parser = argparse.ArgumentParser(description="Dummy upstream MCP server")
     add_transport_args(parser, default_port=8100)

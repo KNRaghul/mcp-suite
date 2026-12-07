@@ -111,6 +111,10 @@ def hint_from_validation_error(error: ValidationError, schema: dict[str, Any]) -
     if validator == "additionalProperties":
         allowed = sorted((schema.get("properties") or {}).keys())
         return _clip(f"{error.message}; allowed args: {allowed}")
+    if validator == "dependentRequired":
+        names = _QUOTED.findall(error.message)
+        if len(names) == 2:
+            return _clip(f"Missing required arg '{names[0]}' (needed when '{names[1]}' is given)")
     if validator == "const":
         return _clip(
             f"Invalid arg '{loc}': expected {error.validator_value!r}, got {error.instance!r}"

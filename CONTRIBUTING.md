@@ -27,7 +27,7 @@ Run the same checks CI runs:
 ```bash
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
-.venv/bin/mypy servers/ shared/
+.venv/bin/mypy src/ tests/ scripts/
 SKIP_LIVE_OLLAMA=1 .venv/bin/pytest          # what CI runs (no local model)
 .venv/bin/pytest                             # full suite, including live Ollama tests
 .venv/bin/python scripts/verify_stdio.py     # live stdio handshake + stdout purity audit
@@ -35,7 +35,7 @@ SKIP_LIVE_OLLAMA=1 .venv/bin/pytest          # what CI runs (no local model)
 
 ## Engineering rules (please keep them)
 
-1. **stdout belongs to JSON-RPC.** Never `print()` in `servers/` or `shared/` (ruff rule
+1. **stdout belongs to JSON-RPC.** Never `print()` in `src/mcp_suite/` (ruff rule
    `T20` enforces this). Log with `shared.log.get_logger(...)`, which writes to stderr.
 2. **Every server keeps both transports**: stdio and `--transport streamable-http`.
 3. **No mocks in production code.** Real SQLite, real `jsonschema`, real hardware probes.
@@ -55,11 +55,11 @@ SKIP_LIVE_OLLAMA=1 .venv/bin/pytest          # what CI runs (no local model)
 ## Project layout
 
 See the *Layout* section of the [README](README.md#layout). Each server lives in
-`servers/<name>/` with its own README. Shared helpers (logging, SQLite, transports) are in
-`shared/`.
+`src/mcp_suite/servers/<name>/` with its own README. Shared helpers (logging, SQLite, transports) are in
+`src/mcp_suite/shared/`.
 
 ## Releasing (maintainers)
 
 1. Move the *Unreleased* notes in `CHANGELOG.md` under a new version heading.
-2. Bump `version` in `pyproject.toml` and `__version__` in each `servers/*/server.py`/`proxy.py`.
+2. Bump `__version__` in `src/mcp_suite/__init__.py` (the package version is read from it).
 3. Tag `vX.Y.Z` and create a GitHub release from the changelog entry.

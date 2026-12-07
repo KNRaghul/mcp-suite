@@ -15,7 +15,7 @@ import mcp_types as types
 from mcp import ClientSession, StdioServerParameters, stdio_client
 from mcp.client.session import IncomingMessage
 
-from servers.auto_healer.telemetry import TelemetryStore
+from mcp_suite.servers.auto_healer.telemetry import TelemetryStore
 from tests.conftest import DUMMY_UPSTREAM, PY, ROOT, text_of
 
 
@@ -27,7 +27,16 @@ async def proxy_session(
         if tools_changed is not None and isinstance(message, types.ToolListChangedNotification):
             tools_changed.set()
 
-    args = ["-m", "servers.auto_healer", "--db", str(db), *extra, "--", PY, DUMMY_UPSTREAM]
+    args = [
+        "-m",
+        "mcp_suite.servers.auto_healer",
+        "--db",
+        str(db),
+        *extra,
+        "--",
+        PY,
+        DUMMY_UPSTREAM,
+    ]
     params = StdioServerParameters(command=PY, args=args, cwd=str(ROOT))
     async with (
         stdio_client(params) as (read, write),

@@ -1,10 +1,12 @@
 """Tiered-privacy cross-LLM handoff bridge (MCPServer / FastMCP-style tools).
 
 Run one process per side against the same SQLite file:
-    cloud side (Claude):        python -m servers.privacy_handoff --mode cloud
-    local side (Ollama/Python): python -m servers.privacy_handoff --mode local
+    cloud side (Claude):        python -m mcp_suite.servers.privacy_handoff --mode cloud
+    local side (Ollama/Python): python -m mcp_suite.servers.privacy_handoff --mode local
 
-`resolve_token` is only registered in local mode, so a cloud client never even sees it.
+`resolve_token` and `get_audit_log` are only registered in local mode, so a cloud client
+never even sees them. With `audit` enabled on the store, every tool call appends an
+`audit_log` row (mode, action, task_id, item_id, auto-upgrade flag; never values).
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from servers.privacy_handoff.store import (
+from mcp_suite import __version__
+from mcp_suite.servers.privacy_handoff.store import (
     HandoffError,
     HandoffStore,
     Mode,
@@ -24,8 +27,7 @@ from servers.privacy_handoff.store import (
     Tier,
     find_sensitive,
 )
-
-__version__ = "0.2.0"
+from mcp_suite.shared.transport import STATIC_LIST_CACHE_HINTS
 
 
 def build_server(store: HandoffStore, mode: Mode) -> MCPServer:
@@ -39,6 +41,7 @@ def build_server(store: HandoffStore, mode: Mode) -> MCPServer:
     server = MCPServer(
         f"privacy-handoff-{mode}",
         version=__version__,
+        cache_hints=STATIC_LIST_CACHE_HINTS,
         instructions=(
             "Shared working memory for handing a task between a cloud LLM and a local LLM. "
             "A task envelope holds a goal plus verified_facts, rejected_hypotheses, "
@@ -63,6 +66,7 @@ def build_server(store: HandoffStore, mode: Mode) -> MCPServer:
         """
         # Scan before writing: once stored local_only, the goal itself becomes a token.
         sensitive = find_sensitive(store.scrub(goal) or "") if goal else None
+        existed = task_id is not None and store.task_exists(task_id)
         try:
             tid = store.upsert_task(
                 task_id=task_id, goal=goal, goal_tier=goal_tier, status=status, actor=mode
@@ -73,6 +77,13 @@ def build_server(store: HandoffStore, mode: Mode) -> MCPServer:
         if sensitive and goal_tier != "local_only" and envelope["goal_tier"] == "local_only":
             envelope["goal_tier_auto_upgraded"] = True
             envelope["upgrade_reason"] = f"looks like it contains: {sensitive[1]}"
+        store.record_audit(
+            mode=mode,
+            action="update_task" if existed else "create_task",
+            task_id=tid,
+            auto_upgraded=bool(envelope.get("goal_tier_auto_upgraded")),
+            detail=f"goal_tier={envelope['goal_tier']}",
+        )
         return envelope
 
     @server.tool()
@@ -116,6 +127,14 @@ def build_server(store: HandoffStore, mode: Mode) -> MCPServer:
         shown = result["token"] if result["tier"] == "local_only" else value.strip()
         if mode == "cloud" and result["tier"] == "public":
             shown = store.scrub(shown)
+        store.record_audit(
+            mode=mode,
+            action="add_fact",
+            task_id=task_id,
+            item_id=result["item_id"],
+            auto_upgraded=result["tier_auto_upgraded"],
+            detail=f"section={section} tier={result['tier']} created={result['created']}",
+        )
         return {
             "task_id": task_id,
             "section": section,
@@ -145,6 +164,13 @@ def build_server(store: HandoffStore, mode: Mode) -> MCPServer:
             value = removed["token"] if mode == "cloud" else removed["value"]
         else:
             value = store.scrub(removed["value"]) if mode == "cloud" else removed["value"]
+        store.record_audit(
+            mode=mode,
+            action="remove_fact",
+            task_id=task_id,
+            item_id=item_id,
+            detail=f"section={removed['section']} tier={removed['tier']}",
+        )
         return {
             "task_id": task_id,
             "removed": True,
@@ -160,9 +186,11 @@ def build_server(store: HandoffStore, mode: Mode) -> MCPServer:
     ) -> dict[str, Any]:
         """Read the full task envelope (goal, facts, rejected hypotheses, diff refs, next steps)."""
         try:
-            return store.render(task_id, mode)
+            envelope = store.render(task_id, mode)
         except HandoffError as exc:
             raise ToolError(str(exc)) from exc
+        store.record_audit(mode=mode, action="read_state", task_id=task_id)
+        return envelope
 
     @server.tool()
     def list_tasks(
@@ -170,7 +198,9 @@ def build_server(store: HandoffStore, mode: Mode) -> MCPServer:
         limit: Annotated[int, Field(ge=1, le=500, description="Max tasks to return.")] = 50,
     ) -> dict[str, Any]:
         """List tasks, most recently updated first, with per-section item counts."""
-        return {"mode": mode, "tasks": store.list_tasks(mode, status, limit)}
+        tasks = store.list_tasks(mode, status, limit)
+        store.record_audit(mode=mode, action="list_tasks", detail=f"returned={len(tasks)}")
+        return {"mode": mode, "tasks": tasks}
 
     if mode == "local":
 
@@ -182,6 +212,23 @@ def build_server(store: HandoffStore, mode: Mode) -> MCPServer:
             resolved = store.resolve(token)
             if resolved is None:
                 raise ToolError(f"Unknown token {token!r}")
+            store.record_audit(mode=mode, action="resolve_token", detail=f"token={token}")
             return resolved
+
+        @server.tool()
+        def get_audit_log(
+            task_id: Annotated[str | None, Field(description="Only rows for this task.")] = None,
+            limit: Annotated[int, Field(ge=1, le=500, description="Max rows to return.")] = 50,
+        ) -> dict[str, Any]:
+            """Who read or wrote what: one row per handoff tool call, newest first. Local mode only.
+
+            Rows record the side (cloud/local), the action, task and item ids, and whether a
+            secret-looking value was auto-upgraded to local_only. Values are never logged.
+            Empty unless the servers run with --audit / HANDOFF_AUDIT=1.
+            """
+            return {
+                "enabled": store.audit_enabled,
+                "entries": store.audit_log(task_id, limit),
+            }
 
     return server

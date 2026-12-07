@@ -14,7 +14,9 @@ Repairs, in order:
 3. Enum normalization — case/whitespace-insensitive matching onto declared enum values.
 
 Nested objects/arrays are healed recursively; local ``$ref``/``$defs``, ``anyOf``,
-``oneOf`` and ``allOf`` are understood.
+``oneOf`` and ``allOf`` are understood, tagged unions are routed by their discriminator
+(a property every branch pins with ``const``), and 2020-12 ``prefixItems`` tuples are
+healed position by position.
 """
 
 from __future__ import annotations
@@ -144,7 +146,7 @@ class _Healer:
             return [t for t in declared if isinstance(t, str)]
         if "properties" in schema:
             return ["object"]
-        if "items" in schema:
+        if "items" in schema or "prefixItems" in schema:
             return ["array"]
         return []
 
@@ -215,13 +217,51 @@ class _Healer:
 
         if isinstance(value, dict) and (not types or "object" in types):
             return self.heal_object(value, schema, path + ".")
-        if isinstance(value, list) and "items" in schema and isinstance(schema["items"], dict):
-            return [
-                self.heal_value(v, schema["items"], f"{path}[{i}]") for i, v in enumerate(value)
-            ]
+        if isinstance(value, list):
+            # 2020-12: `prefixItems` types positions 0..n-1, `items` covers the rest.
+            prefix = schema.get("prefixItems")
+            prefix = prefix if isinstance(prefix, list) else []
+            rest = schema.get("items")
+            if prefix or isinstance(rest, dict):
+                return [
+                    self.heal_value(v, prefix[i] if i < len(prefix) else rest, f"{path}[{i}]")
+                    for i, v in enumerate(value)
+                ]
         return value
 
+    @staticmethod
+    def _tag(schema: Schema, prop: str) -> Any:
+        """The constant a branch requires for `prop` (`const` or a one-value `enum`)."""
+        sub = (schema.get("properties") or {}).get(prop)
+        if not isinstance(sub, dict):
+            return None
+        if "const" in sub:
+            return sub["const"]
+        enum = sub.get("enum")
+        return enum[0] if isinstance(enum, list) and len(enum) == 1 else None
+
+    def _discriminated_branch(
+        self, value: dict[str, Any], branches: list[Schema], path: str
+    ) -> tuple[Schema, dict[str, Any]] | None:
+        """Pick the branch a tagged union's discriminator selects (e.g. `{"kind": "square"}`)."""
+        props = set.intersection(*(set(b.get("properties") or {}) for b in branches))
+        for prop in sorted(props):
+            tags = [self._tag(b, prop) for b in branches]
+            if None in tags or len(set(map(repr, tags))) != len(tags) or prop not in value:
+                continue
+            given = value[prop]
+            if given in tags:
+                return branches[tags.index(given)], value
+            normalized = self._normalize_enum(given, tags, f"{path}.{prop}" if path else prop)
+            if normalized in tags:
+                return branches[tags.index(normalized)], {**value, prop: normalized}
+        return None
+
     def _heal_union(self, value: Any, branches: list[Schema], path: str) -> Any:
+        if isinstance(value, dict) and len(branches) > 1:
+            chosen = self._discriminated_branch(value, branches, path)
+            if chosen is not None:
+                return self.heal_value(chosen[1], chosen[0], path)
         for branch in branches:
             if self.shallow_ok(value, branch):
                 return self.heal_value(value, branch, path)

@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+import sqlite3
 import sys
 import tempfile
 import time
@@ -188,6 +189,25 @@ async def plan_privacy(s: ClientSession) -> dict[str, Any]:
     }
 
 
+async def plan_sql_guard(s: ClientSession) -> dict[str, Any]:
+    r1 = await s.call_tool("run_query", {"sql": "SELECT id, email FROM people ORDER BY id"})
+    rows = (r1.structured_content or {}).get("rows")
+    r2 = await s.call_tool("run_query", {"sql": "DELETE FROM people"})
+    return {
+        "run_query(redacted)": {"ok": not r1.is_error and rows == [[1, "[REDACTED]"]]},
+        "run_query(DELETE rejected)": {"ok": r2.is_error and "Query rejected" in _text(r2)},
+    }
+
+
+def _sql_db(path: Path) -> Path:
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE people (id INTEGER PRIMARY KEY, email TEXT)")
+    conn.execute("INSERT INTO people VALUES (1, 'a@b.example.com')")
+    conn.commit()
+    conn.close()
+    return path
+
+
 def _ollama_ok(model: str) -> bool:
     try:
         with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as resp:
@@ -242,20 +262,34 @@ async def run_all(skip_ollama: bool, model: str) -> list[ServerResult]:
         ("dummy_upstream (positive control)", [PY, DUMMY], plan_dummy, False),
         (
             "auto_healer",
-            [PY, "-m", "servers.auto_healer", "--db", str(tmp / "h.db"), "--", PY, DUMMY],
+            [PY, "-m", "mcp_suite.servers.auto_healer", "--db", str(tmp / "h.db"), "--", PY, DUMMY],
             plan_auto_healer,
             False,
         ),
         (
             "privacy_handoff",
-            [PY, "-m", "servers.privacy_handoff", "--mode", "cloud", "--db", str(tmp / "p.db")],
+            [
+                PY,
+                "-m",
+                "mcp_suite.servers.privacy_handoff",
+                "--mode",
+                "cloud",
+                "--db",
+                str(tmp / "p.db"),
+            ],
             plan_privacy,
             False,
         ),
         (
             "local_batch",
-            [PY, "-m", "servers.local_batch", "--output-dir", str(tmp / "batches")],
+            [PY, "-m", "mcp_suite.servers.local_batch", "--output-dir", str(tmp / "batches")],
             make_plan_local_batch(model, run_batch),
+            False,
+        ),
+        (
+            "sql_guard",
+            [PY, "-m", "mcp_suite.servers.sql_guard", "--dsn", str(_sql_db(tmp / "s.db"))],
+            plan_sql_guard,
             False,
         ),
         (

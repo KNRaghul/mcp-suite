@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import Any
 
 import httpx
 import psutil
 
-from servers.local_batch.capacity import (
+from mcp_suite.servers.local_batch.capacity import (
     GpuInfo,
     compute_safe_concurrency,
     get_capacity,
@@ -17,7 +18,7 @@ from servers.local_batch.capacity import (
 )
 from tests.conftest import OLLAMA_URL, stdio_session
 
-CPU_HOST = {"gpus": [], "ram_total_mb": 32000, "physical_cores": 6}
+CPU_HOST: dict[str, Any] = {"gpus": [], "ram_total_mb": 32000, "physical_cores": 6}
 
 
 def test_cpu_host_is_compute_limited() -> None:
@@ -70,7 +71,7 @@ def test_gpu_host_is_memory_limited() -> None:
 
 def test_operator_and_server_caps_apply() -> None:
     gpus = [GpuInfo(0, "A100", total_mb=80000, used_mb=0, free_mb=80000)]
-    base = {
+    base: dict[str, Any] = {
         "gpus": gpus,
         "ram_total_mb": 64000,
         "ram_available_mb": 60000,
@@ -131,8 +132,8 @@ async def test_get_capacity_for_installed_model(ollama_model: str) -> None:
 
 async def test_get_local_capacity_tool_over_stdio(tmp_path: Path) -> None:
     async with stdio_session(
-        ["-m", "servers.local_batch", "--output-dir", str(tmp_path)]
+        ["-m", "mcp_suite.servers.local_batch", "--output-dir", str(tmp_path)]
     ) as session:
         result = await session.call_tool("get_local_capacity", {"max_parallel": 1})
         assert not result.is_error
-        assert result.structured_content["safe_concurrency"] == 1  # type: ignore[index]
+        assert result.structured_content["safe_concurrency"] == 1

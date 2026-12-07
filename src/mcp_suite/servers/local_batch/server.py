@@ -15,6 +15,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -25,8 +26,14 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from servers.local_batch.backends import Backend, FormatMode, OllamaBackend, OpenAICompatBackend
-from servers.local_batch.batch import (
+from mcp_suite import __version__
+from mcp_suite.servers.local_batch.backends import (
+    Backend,
+    FormatMode,
+    OllamaBackend,
+    OpenAICompatBackend,
+)
+from mcp_suite.servers.local_batch.batch import (
     BatchConfig,
     BatchInputError,
     FallbackMode,
@@ -38,12 +45,11 @@ from servers.local_batch.batch import (
     read_jsonl,
     run_batch_streaming,
 )
-from servers.local_batch.capacity import get_capacity
-from shared.log import get_logger
+from mcp_suite.servers.local_batch.capacity import get_capacity
+from mcp_suite.shared.log import get_logger
+from mcp_suite.shared.transport import STATIC_LIST_CACHE_HINTS
 
 log = get_logger("local_batch.server")
-
-__version__ = "0.2.0"
 
 
 @dataclass
@@ -99,9 +105,44 @@ ResumeArg = Annotated[
 ]
 
 
+# MCP Tasks alignment: job views also carry a spec-shaped `task` object (taskId, status,
+# statusMessage, createdAt, lastUpdatedAt, ttl, pollInterval) so Task-aware hosts can read it.
+# The v0.2 fields and status names stay as they were.
+_TASK_STATUS = {
+    "running": "working",
+    "done": "completed",
+    "failed": "failed",
+    "cancelled": "cancelled",
+    "interrupted": "failed",
+}
+POLL_INTERVAL_MS = 1000
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, UTC).isoformat(timespec="milliseconds")
+
+
+def task_object(
+    batch_id: str, status: str, message: str, created_at: float, updated_at: float
+) -> dict[str, Any]:
+    """A 2025-11-25 / 2026-07-28 `Task` view of a batch (ttl null: results are kept on disk)."""
+    return {
+        "taskId": batch_id,
+        "status": _TASK_STATUS[status],
+        "statusMessage": message,
+        "createdAt": _iso(created_at),
+        "lastUpdatedAt": _iso(updated_at),
+        "ttl": None,
+        "pollInterval": POLL_INTERVAL_MS if status == "running" else None,
+    }
+
+
 @dataclass
 class BatchJob:
-    """In-memory state of a background batch started with start_batch."""
+    """In-memory state of a background batch started with start_batch.
+
+    `updated_at` follows every change to `completed` or `status` (see `__setattr__`).
+    """
 
     batch_id: str
     total: int
@@ -116,6 +157,12 @@ class BatchJob:
     error: str | None = None
     task: asyncio.Task[None] | None = None
     note: str | None = None
+    updated_at: float = field(default_factory=time.time)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        object.__setattr__(self, name, value)
+        if name in ("completed", "status"):
+            object.__setattr__(self, "updated_at", time.time())
 
     def view(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -138,6 +185,12 @@ class BatchJob:
                 "call start_batch or run_verified_batch again with the same items and "
                 f"resume_batch_id={self.batch_id!r} to finish only the missing rows"
             )
+        message = f"{self.completed}/{self.total} items"
+        if self.error:
+            message += f"; {self.error}"
+        out["task"] = task_object(
+            self.batch_id, self.status, message, self.started_at, self.updated_at
+        )
         return out
 
 
@@ -161,6 +214,7 @@ def build_server(cfg: BatchServerConfig) -> MCPServer:
     server = MCPServer(
         "local-batch",
         version=__version__,
+        cache_hints=STATIC_LIST_CACHE_HINTS,
         instructions=(
             "Run bulk structured-extraction jobs on local models without OOM. Call "
             "get_local_capacity first, then run_verified_batch (blocking, with progress) or "
@@ -391,21 +445,36 @@ def build_server(cfg: BatchServerConfig) -> MCPServer:
             raise ToolError(str(exc)) from exc
         if final.is_file():
             rows = read_jsonl(final, 0, 0)
+            mtime = final.stat().st_mtime
             return {
                 "batch_id": batch_id,
                 "status": "done",
                 "total": rows["matched"],
                 "output_path": str(final),
+                "task": task_object(
+                    batch_id, "done", f"{rows['matched']} items; results on disk", mtime, mtime
+                ),
             }
         if manifest.is_file():
-            total = int(json.loads(manifest.read_text(encoding="utf-8")).get("total", 0))
+            meta = json.loads(manifest.read_text(encoding="utf-8"))
+            total = int(meta.get("total", 0))
+            completed = len(load_partial(partial))
+            updated = partial.stat().st_mtime if partial.is_file() else manifest.stat().st_mtime
             return {
                 "batch_id": batch_id,
                 "status": "interrupted",
-                "completed": len(load_partial(partial)),
+                "completed": completed,
                 "total": total,
                 "resume_hint": "call start_batch with the same items and "
                 f"resume_batch_id={batch_id!r}",
+                "task": task_object(
+                    batch_id,
+                    "interrupted",
+                    f"{completed}/{total} items; interrupted by a server restart, resumable "
+                    f"with resume_batch_id={batch_id!r}",
+                    float(meta.get("created_at", updated)),
+                    updated,
+                ),
             }
         raise ToolError(f"Unknown batch_id {batch_id!r}")
 

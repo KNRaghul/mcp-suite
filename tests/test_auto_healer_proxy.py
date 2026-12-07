@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from typing import cast
 
 import pytest
+from mcp_types import RequestParamsMeta
 
 from tests.conftest import DUMMY_UPSTREAM, PY, stdio_session, text_of
 
@@ -17,7 +19,7 @@ def proxy(tmp_path: Path) -> tuple[list[str], Path]:
     db = tmp_path / "healer.db"
     args = [
         "-m",
-        "servers.auto_healer",
+        "mcp_suite.servers.auto_healer",
         "--db",
         str(db),
         "--model-id",
@@ -167,7 +169,7 @@ async def test_telemetry_records_every_call_in_sqlite(proxy: tuple[list[str], Pa
         await session.call_tool("search", {"qeury": "typo"})  # healed
         await session.call_tool("set_status", {"ticket_id": 1, "status": "nope"})  # failed
         await session.call_tool(
-            "search", {"query": "m"}, meta={"model_id": "qwen3:4b"}
+            "search", {"query": "m"}, meta=cast(RequestParamsMeta, {"model_id": "qwen3:4b"})
         )  # per-call model
 
         recorded = rows(db)

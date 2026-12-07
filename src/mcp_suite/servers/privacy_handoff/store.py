@@ -27,14 +27,22 @@ Privacy model
 from __future__ import annotations
 
 import re
+import sqlite3
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, get_args
 
-from servers.privacy_handoff.crypto import CHECK_PLAINTEXT, Cipher, CipherError, PlainCipher
-from shared.db import SQLiteStore
+from mcp_suite.servers.privacy_handoff.crypto import (
+    CHECK_PLAINTEXT,
+    Cipher,
+    CipherError,
+    PlainCipher,
+)
+from mcp_suite.shared.db import SQLiteStore
 
 Tier = Literal["public", "local_only"]
 Section = Literal["verified_facts", "rejected_hypotheses", "git_diff_refs", "next_steps"]
@@ -90,6 +98,17 @@ CREATE TABLE IF NOT EXISTS token_aliases (
     token       TEXT NOT NULL REFERENCES token_map (token),
     created_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS audit_log (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts              REAL NOT NULL,
+    mode            TEXT NOT NULL,
+    action          TEXT NOT NULL,
+    task_id         TEXT,
+    item_id         INTEGER,
+    auto_upgraded   INTEGER NOT NULL DEFAULT 0,
+    detail          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_task ON audit_log (task_id, id);
 CREATE TABLE IF NOT EXISTS handoff_meta (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL
@@ -250,14 +269,20 @@ class HandoffStore:
     """Persistence, tokenization and mode-aware rendering for task envelopes."""
 
     def __init__(
-        self, path: str | Path, cipher: Cipher | None = None, scrub_variants: bool = False
+        self,
+        path: str | Path,
+        cipher: Cipher | None = None,
+        scrub_variants: bool = False,
+        audit: bool = False,
     ) -> None:
         self.db = SQLiteStore(path, _SCHEMA)
         self.cipher: Cipher = cipher or PlainCipher()
         self.scrub_variants = scrub_variants
+        self.audit_enabled = audit
         self._scrub_cache: tuple[int, re.Pattern[str] | None, dict[str, str]] = (-1, None, {})
         self._migrate()
         self._check_cipher()
+        self._key_check = self._read_key_check()
 
     # ------------------------------------------------------------------ setup
     def _migrate(self) -> None:
@@ -316,6 +341,119 @@ class HandoffStore:
             if check is not None and self.cipher.decrypt(check["value"]) != CHECK_PLAINTEXT:
                 raise CipherError(f"wrong HANDOFF_KEY for {self.db.path}")
 
+    def _read_key_check(self) -> str | None:
+        row = self.db.query_one("SELECT value FROM handoff_meta WHERE key = 'key_check'")
+        return None if row is None else str(row["value"])
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        """A write transaction that refuses to run if the key was rotated under this process."""
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT value FROM handoff_meta WHERE key = 'key_check'").fetchone()
+            if (None if row is None else str(row["value"])) != self._key_check:
+                raise CipherError(
+                    f"the encryption key of {self.db.path} was changed while this server was "
+                    "running; restart it with the new HANDOFF_KEY"
+                )
+            yield conn
+
+    # ------------------------------------------------------------------ audit trail
+    def record_audit(
+        self,
+        *,
+        mode: Mode,
+        action: str,
+        task_id: str | None = None,
+        item_id: int | None = None,
+        auto_upgraded: bool = False,
+        detail: str | None = None,
+    ) -> None:
+        """Append one audit row (ids and tiers only, never values). No-op unless enabled."""
+        if not self.audit_enabled:
+            return
+        self.db.execute(
+            "INSERT INTO audit_log (ts, mode, action, task_id, item_id, auto_upgraded, detail)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (time.time(), mode, action, task_id, item_id, int(auto_upgraded), detail),
+        )
+
+    def task_exists(self, task_id: str) -> bool:
+        """Whether a task with this id is stored."""
+        return self.db.query_one("SELECT 1 FROM tasks WHERE task_id = ?", (task_id,)) is not None
+
+    def audit_log(self, task_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        """Most recent audit rows first, optionally for one task."""
+        where, params = ("WHERE task_id = ?", (task_id, limit)) if task_id else ("", (limit,))
+        rows = self.db.query(
+            f"SELECT * FROM audit_log {where} ORDER BY id DESC LIMIT ?",
+            params,
+        )
+        return [
+            {
+                "id": r["id"],
+                "at": _iso(r["ts"]),
+                "mode": r["mode"],
+                "action": r["action"],
+                "task_id": r["task_id"],
+                "item_id": r["item_id"],
+                "auto_upgraded": bool(r["auto_upgraded"]),
+                "detail": r["detail"],
+            }
+            for r in rows
+        ]
+
+    def reencrypt(self, new_cipher: Cipher) -> dict[str, int]:
+        """Re-encrypt every stored value (and recompute every digest) under `new_cipher`.
+
+        One `BEGIN IMMEDIATE` transaction: either the whole database moves to the new key or
+        nothing changes. Used offline by `mcp-handoff-keytool` (rotate / encrypt); running
+        servers notice the changed key check and refuse further writes until restarted.
+        """
+        old = self.cipher
+        counts = {"tasks": 0, "task_items": 0, "token_map": 0, "token_aliases": 0}
+        with self._write() as conn:
+            for r in conn.execute("SELECT task_id, goal FROM tasks").fetchall():
+                goal = new_cipher.encrypt(old.decrypt(r["goal"]))
+                conn.execute("UPDATE tasks SET goal = ? WHERE task_id = ?", (goal, r["task_id"]))
+                counts["tasks"] += 1
+            for r in conn.execute("SELECT item_id, value FROM task_items").fetchall():
+                value = old.decrypt(r["value"])
+                conn.execute(
+                    "UPDATE task_items SET value = ?, value_hash = ? WHERE item_id = ?",
+                    (new_cipher.encrypt(value), new_cipher.digest(value), r["item_id"]),
+                )
+                counts["task_items"] += 1
+            for r in conn.execute("SELECT token, value FROM token_map").fetchall():
+                value = old.decrypt(r["value"])
+                conn.execute(
+                    "UPDATE token_map SET value = ?, value_hash = ? WHERE token = ?",
+                    (new_cipher.encrypt(value), new_cipher.digest(value), r["token"]),
+                )
+                counts["token_map"] += 1
+            for r in conn.execute("SELECT alias_hash, alias FROM token_aliases").fetchall():
+                alias = old.decrypt(r["alias"])
+                conn.execute(
+                    "UPDATE token_aliases SET alias_hash = ?, alias = ? WHERE alias_hash = ?",
+                    (
+                        new_cipher.digest(alias.casefold()),
+                        new_cipher.encrypt(alias),
+                        r["alias_hash"],
+                    ),
+                )
+                counts["token_aliases"] += 1
+            conn.execute(
+                "INSERT OR REPLACE INTO handoff_meta (key, value) VALUES ('encryption', ?)",
+                (new_cipher.name,),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO handoff_meta (key, value) VALUES ('key_check', ?)",
+                (new_cipher.encrypt(CHECK_PLAINTEXT),),
+            )
+        self.cipher = new_cipher
+        self._key_check = self._read_key_check()
+        self._scrub_cache = (-1, None, {})
+        return counts
+
     def _dec(self, stored: str | None) -> str | None:
         return None if stored is None else self.cipher.decrypt(stored)
 
@@ -373,7 +511,7 @@ class HandoffStore:
                 f"Invalid task_id {task_id!r}: use 1-64 chars of letters, digits, '.', '_', ':', '-'"
             )
         now = time.time()
-        with self.db.transaction() as conn:
+        with self._write() as conn:
             row = (
                 conn.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
                 if task_id
@@ -451,7 +589,7 @@ class HandoffStore:
             raise HandoffError("'value' must be non-empty")
         now = time.time()
         digest = self.cipher.digest(value)
-        with self.db.transaction() as conn:
+        with self._write() as conn:
             if not conn.execute("SELECT 1 FROM tasks WHERE task_id = ?", (task_id,)).fetchone():
                 raise HandoffError(f"Unknown task_id {task_id!r}; call create_or_update_task first")
             existing = conn.execute(
@@ -518,7 +656,7 @@ class HandoffStore:
 
     def remove_item(self, *, task_id: str, item_id: int, actor: Mode) -> dict[str, Any]:
         """Delete one item. Its token mapping is kept, so the value stays scrubbed everywhere."""
-        with self.db.transaction() as conn:
+        with self._write() as conn:
             row = conn.execute(
                 "SELECT * FROM task_items WHERE item_id = ? AND task_id = ?", (item_id, task_id)
             ).fetchone()

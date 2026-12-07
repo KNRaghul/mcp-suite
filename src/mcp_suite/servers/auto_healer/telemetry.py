@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Literal
 
-from shared.db import SQLiteStore
+from mcp_suite.shared.db import SQLiteStore
 
 CallStatus = Literal["clean_pass", "healed_pass", "failed"]
 

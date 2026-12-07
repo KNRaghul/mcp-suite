@@ -22,7 +22,18 @@ client ──tools/call──▶ auto_healer ──repaired call──▶ upstre
 | `enum_normalize` | `"CLOSED"`→`"closed"`, `"In Progress"`→`"in_progress"` | Case-, whitespace- and separator-insensitive, unique match only |
 
 Nested objects, arrays, local `$ref`/`$defs`, `anyOf`/`oneOf` (e.g. `Optional[int]`) and `allOf`
-are handled. After healing, arguments are validated with `jsonschema`. If they are still invalid,
+are handled. JSON Schema 2020-12 extras (0.3.0):
+
+* **Tagged unions.** When the branches of an `anyOf`/`oneOf` each pin a tag property with
+  `const` or a one-value `enum` (`{"kind": "square", ...}`), the value is healed against the
+  branch its tag selects, not the first branch. Tag casing is normalized (`"SQUARE"` →
+  `"square"`).
+* **Tuples.** `prefixItems` arrays are healed position by position; extra items follow `items`.
+* **`dependentRequired`.** Not repairable (the proxy can't invent a value), so a missing
+  dependent argument gets a clear hint: `Missing required arg 'X' (needed when 'Y' is given)`.
+
+Property tests (`hypothesis`) check two rules over generated schemas: valid arguments come
+back unchanged, and corrupted arguments heal back to the original. After healing, arguments are validated with `jsonschema`. If they are still invalid,
 the proxy answers immediately with a one-line hint and doesn't spend an upstream round trip.
 
 ## Resilience and pass-through
@@ -32,8 +43,10 @@ the proxy answers immediately with a one-line hint and doesn't spend an upstream
 | Upstream process **died while idle** (crash, OOM, killed) | Detected at EOF. The next call restarts it first, then forwards normally, and the result carries `_meta.auto_healer.upstream_restarted: true`. |
 | Upstream **died during a call** | Restarts it, but does **not** replay the call (it may have partly run). The client gets: `Upstream server crashed while running 'X' and was restarted; the call may have partly run, so retry it only if that is safe.` |
 | Upstream can't be restarted within `--restart-timeout` (30s) | One-line error. Each later call tries again. |
+| Upstream **crash-loops**: more than `--max-restarts` (5) restarts within `--restart-window` (60s) | Circuit breaker opens for one window. Calls fail fast, without spawning a process, with the restart count, the last error and when the next attempt is allowed. Then it closes and the next call restarts the upstream. `--max-restarts 0` turns the breaker off. |
 | Upstream sends `notifications/tools/list_changed` | The tool list is re-read before the next call is routed, and the notification is forwarded to the client (likewise for resources and prompts). |
 | Client lists or reads **resources / resource templates / prompts** | Passed through unchanged. Empty lists if the upstream has none. |
+| Client sends W3C trace context in `_meta` | `traceparent`, `tracestate` and `baggage` are forwarded to the upstream call; nothing else from `_meta` is (e.g. `model_id` stays in the proxy). |
 
 The upstream connection lives in one supervisor task (`upstream.py`), because anyio cancel
 scopes must be entered and exited by the same task. Request handlers only signal it.
@@ -102,6 +115,7 @@ then `--model-id` / `$HEALER_MODEL_ID`, then the client's `clientInfo.name`.
 mcp-auto-healer [--transport stdio|streamable-http] [--host H] [--port 8101] [--auth-token T]
                 [--db PATH] [--model-id ID] [--fuzzy-cutoff 0.75]
                 [--no-local-validation] [--telemetry-days N] [--restart-timeout 30]
+                [--max-restarts 5] [--restart-window 60]
                 [--upstream-cwd DIR] [--upstream-env KEY=VALUE ...]
                 -- <upstream command> [upstream args...]
 # or: --upstream "<command string>"   /   $HEALER_UPSTREAM
@@ -147,7 +161,7 @@ params = StdioServerParameters(
     command=sys.executable,
     args=[
         "-m",
-        "servers.auto_healer",
+        "mcp_suite.servers.auto_healer",
         "--model-id",
         "qwen3:4b",
         "--",

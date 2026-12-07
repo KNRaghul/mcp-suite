@@ -19,8 +19,12 @@ import httpx
 import pytest
 from jsonschema import Draft202012Validator
 
-from servers.local_batch.backends import GenerationRequest, OllamaBackend, OpenAICompatBackend
-from servers.local_batch.batch import (
+from mcp_suite.servers.local_batch.backends import (
+    GenerationRequest,
+    OllamaBackend,
+    OpenAICompatBackend,
+)
+from mcp_suite.servers.local_batch.batch import (
     BatchConfig,
     BatchInputError,
     BatchRunner,
@@ -28,7 +32,7 @@ from servers.local_batch.batch import (
     parse_model_json,
     read_jsonl,
     render_prompt,
-    run_verified_batch,
+    run_batch_streaming,
 )
 from tests.conftest import OLLAMA_URL, sentiment_schema, stdio_session
 
@@ -49,7 +53,7 @@ async def run_live(
 ) -> dict[str, Any]:
     config = BatchConfig(model=model, **cfg)
     async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10)) as client:
-        return await run_verified_batch(
+        return await run_batch_streaming(
             items=items,
             config=config,
             backend=OllamaBackend(client, OLLAMA_URL),
@@ -230,7 +234,7 @@ async def test_live_openai_compatible_backend_via_ollama_v1(ollama_model: str) -
 async def test_live_batch_tool_over_stdio_and_paging(ollama_model: str, tmp_path: Path) -> None:
     args = [
         "-m",
-        "servers.local_batch",
+        "mcp_suite.servers.local_batch",
         "--output-dir",
         str(tmp_path),
         "--default-model",
@@ -257,8 +261,8 @@ async def test_live_batch_tool_over_stdio_and_paging(ollama_model: str, tmp_path
         page = await session.call_tool(
             "read_batch_results", {"batch_id": summary["batch_id"], "limit": 1}
         )
-        assert page.structured_content["returned"] == 1  # type: ignore[index]
-        assert page.structured_content["matched"] == 2  # type: ignore[index]
+        assert page.structured_content["returned"] == 1
+        assert page.structured_content["matched"] == 2
 
         traversal = await session.call_tool("read_batch_results", {"batch_id": "../../etc/passwd"})
         assert traversal.is_error
@@ -328,7 +332,7 @@ async def test_think_blocks_and_code_fences_are_stripped() -> None:
 
 
 async def test_backend_error_counts_as_attempt_then_recovers() -> None:
-    from servers.local_batch.backends import BackendError
+    from mcp_suite.servers.local_batch.backends import BackendError
 
     def responder(_r: GenerationRequest, n: int) -> str:
         if n == 1:
@@ -342,7 +346,7 @@ async def test_backend_error_counts_as_attempt_then_recovers() -> None:
 
 async def test_semaphore_enforces_exact_concurrency(tmp_path: Path) -> None:
     backend = ScriptedBackend(lambda _r, _n: '{"sentiment": "neutral"}', delay=0.05)
-    summary = await run_verified_batch(
+    summary = await run_batch_streaming(
         items=list(range(12)), config=cfg(), backend=backend, concurrency=3, output_dir=tmp_path
     )
     assert backend.max_active == 3
@@ -361,7 +365,7 @@ async def test_fallbacks_and_artifact_contents(tmp_path: Path) -> None:
         "required": ["sentiment", "score"],
     }
     backend = ScriptedBackend(lambda _r, _n: '{"sentiment": "positive", "score": "high"}')
-    summary = await run_verified_batch(
+    summary = await run_batch_streaming(
         items=["a"],
         config=cfg(json_schema=schema, fallback_mode="null_fill", max_retries=1),
         backend=backend,

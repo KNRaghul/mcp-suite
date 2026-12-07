@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from servers.privacy_handoff.store import HandoffError, HandoffStore, detect_kind, sanitize_kind
+from mcp_suite.servers.privacy_handoff.store import (
+    HandoffError,
+    HandoffStore,
+    detect_kind,
+    sanitize_kind,
+)
 from tests.conftest import full_dump, stdio_session, text_of
 
 SECRETS = {
@@ -207,7 +212,7 @@ def test_caller_errors(store: HandoffStore) -> None:
 
 # ---------------------------------------------------------------- e2e: two real processes
 def _args(mode: str, db: Path) -> list[str]:
-    return ["-m", "servers.privacy_handoff", "--mode", mode, "--db", str(db)]
+    return ["-m", "mcp_suite.servers.privacy_handoff", "--mode", mode, "--db", str(db)]
 
 
 def _assert_no_leak(blob: str) -> None:
@@ -217,7 +222,7 @@ def _assert_no_leak(blob: str) -> None:
 
 
 async def test_end_to_end_handoff_zero_leakage_and_rehydration(tmp_path: Path) -> None:
-    db = tmp_path / "shared.db"
+    db = tmp_path / "mcp_suite.shared.db"
 
     # 1. Local model (Ollama/Python side) records findings, some sensitive.
     async with stdio_session(_args("local", db)) as local:
@@ -290,11 +295,11 @@ async def test_end_to_end_handoff_zero_leakage_and_rehydration(tmp_path: Path) -
             "[TABLE_1]",
             "[EMAIL_1]",
         }
-        assert state43.structured_content["goal"] == "[GOAL_1]"  # type: ignore[index]
+        assert state43.structured_content["goal"] == "[GOAL_1]"
 
         # Token stability: a second read is byte-identical in its token assignments.
         state2 = await cloud.call_tool("get_handoff_state", {"task_id": "inc-42"})
-        assert [f["value"] for f in state2.structured_content["verified_facts"]] == values  # type: ignore[index]
+        assert [f["value"] for f in state2.structured_content["verified_facts"]] == values
 
         # Cloud plans next steps by referring to tokens; echo is scrubbed too.
         echo = await cloud.call_tool(
@@ -336,9 +341,9 @@ async def test_end_to_end_handoff_zero_leakage_and_rehydration(tmp_path: Path) -
         )
 
         resolved = await local.call_tool("resolve_token", {"token": "[SECRET_1]"})
-        assert resolved.structured_content["value"] == SECRETS["password"]  # type: ignore[index]
+        assert resolved.structured_content["value"] == SECRETS["password"]
         goal = await local.call_tool("get_handoff_state", {"task_id": "inc-43"})
-        assert goal.structured_content["goal"] == SECRETS["goal"]  # type: ignore[index]
+        assert goal.structured_content["goal"] == SECRETS["goal"]
 
 
 async def test_tool_errors_are_clean(tmp_path: Path) -> None:

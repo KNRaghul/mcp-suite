@@ -14,10 +14,17 @@ That lets the proxy tell the two failure cases apart:
 * died mid-call   -> the call may have partially run; restart, but do not replay it.
 
 Upstream `notifications/*/list_changed` are surfaced through `on_list_changed`.
+
+Circuit breaker: after `max_restarts` restarts within `restart_window_s` seconds the
+upstream is treated as crash-looping. For the next `restart_window_s` seconds `restart()`
+fails fast with a diagnostic instead of spawning another process. `max_restarts <= 0`
+disables the breaker.
 """
 
 from __future__ import annotations
 
+import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 
 import anyio
@@ -28,7 +35,7 @@ from mcp.client.session import IncomingMessage
 from mcp.shared._stream_protocols import ReadStream
 from mcp.shared.message import SessionMessage
 
-from shared.log import get_logger
+from mcp_suite.shared.log import get_logger
 
 log = get_logger("auto_healer.upstream")
 
@@ -53,6 +60,8 @@ class Upstream:
         client_info: types.Implementation,
         on_list_changed: Callable[[ListChangedKind], Awaitable[None]] | None = None,
         restart_timeout_s: float = 30.0,
+        max_restarts: int = 5,
+        restart_window_s: float = 60.0,
     ) -> None:
         self.params = params
         self.client_info = client_info
@@ -66,6 +75,10 @@ class Upstream:
         self.last_error: str | None = None
         self._attempt_done = anyio.Event()  # set (and replaced) whenever a connect attempt ends
         self._restart_requested = anyio.Event()
+        self.max_restarts = max_restarts
+        self.restart_window_s = restart_window_s
+        self._recent_restarts: deque[float] = deque()
+        self._breaker_open_until = 0.0
 
     # ------------------------------------------------------------------ supervisor task
     async def run(
@@ -147,6 +160,7 @@ class Upstream:
 
     async def restart(self) -> ClientSession:
         """Restart the upstream process and wait for the new session (bounded by a timeout)."""
+        self._check_breaker()
         attempt = self._attempt_done
         self.restarts += 1
         self._restart_requested.set()
@@ -158,3 +172,28 @@ class Upstream:
                 f"upstream did not restart within {self.restart_timeout_s:.0f}s"
             ) from exc
         return self.require_session()
+
+    def _check_breaker(self) -> None:
+        """Count this restart; raise UpstreamUnavailable while the upstream is crash-looping."""
+        if self.max_restarts <= 0:
+            return
+        now = time.monotonic()
+        if now < self._breaker_open_until:
+            raise UpstreamUnavailable(self._breaker_message(self._breaker_open_until - now))
+        while self._recent_restarts and now - self._recent_restarts[0] > self.restart_window_s:
+            self._recent_restarts.popleft()
+        if len(self._recent_restarts) >= self.max_restarts:
+            self._breaker_open_until = now + self.restart_window_s
+            self._recent_restarts.clear()
+            message = self._breaker_message(self.restart_window_s)
+            log.error("%s", message)
+            raise UpstreamUnavailable(message)
+        self._recent_restarts.append(now)
+
+    def _breaker_message(self, retry_in_s: float) -> str:
+        last = f"; last error: {self.last_error}" if self.last_error else ""
+        return (
+            f"circuit breaker open: upstream restarted {self.max_restarts} times within "
+            f"{self.restart_window_s:.0f}s (crash loop){last}; next restart attempt in "
+            f"{retry_in_s:.0f}s"
+        )

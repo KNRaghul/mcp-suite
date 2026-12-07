@@ -14,8 +14,13 @@ from cryptography.fernet import Fernet
 from mcp import ClientSession, StdioServerParameters, stdio_client
 from mcp.client.stdio import get_default_environment
 
-from servers.privacy_handoff.crypto import CipherError, FernetCipher, PlainCipher
-from servers.privacy_handoff.store import HandoffError, HandoffStore, find_sensitive, host_variants
+from mcp_suite.servers.privacy_handoff.crypto import CipherError, FernetCipher, PlainCipher
+from mcp_suite.servers.privacy_handoff.store import (
+    HandoffError,
+    HandoffStore,
+    find_sensitive,
+    host_variants,
+)
 from tests.conftest import PY, ROOT, full_dump, text_of
 
 HOST = "db-prod-01.corp.internal"
@@ -224,7 +229,7 @@ def test_v01_database_is_migrated(tmp_path: Path) -> None:
 async def handoff(db: Path, mode: str, env: dict[str, str]) -> AsyncIterator[ClientSession]:
     params = StdioServerParameters(
         command=PY,
-        args=["-m", "servers.privacy_handoff", "--mode", mode, "--db", str(db)],
+        args=["-m", "mcp_suite.servers.privacy_handoff", "--mode", mode, "--db", str(db)],
         cwd=str(ROOT),
         env={**get_default_environment(), **env},
     )
@@ -253,18 +258,18 @@ async def test_e2e_encrypted_handoff_scan_and_remove(tmp_path: Path) -> None:
             "add_task_fact",
             {"task_id": "inc", "section": "verified_facts", "value": "pager: bob@example.com"},
         )
-        assert leak.structured_content["tier_auto_upgraded"] is True  # type: ignore[index]
+        assert leak.structured_content["tier_auto_upgraded"] is True
         goal = await cloud.call_tool(
             "create_or_update_task", {"goal": "rotate key AKIAIOSFODNN7EXAMPLE"}
         )
-        assert goal.structured_content["goal_tier_auto_upgraded"] is True  # type: ignore[index]
+        assert goal.structured_content["goal_tier_auto_upgraded"] is True
         state = await cloud.call_tool("get_handoff_state", {"task_id": "inc"})
         dump = full_dump(state)
         for secret in (HOST, "db-prod-01", "bob@example.com"):
             assert secret not in dump, secret
-        assert state.structured_content["next_steps"][0]["value"] == "bounce [HOST_1]"  # type: ignore[index]
+        assert state.structured_content["next_steps"][0]["value"] == "bounce [HOST_1]"
         removed = await cloud.call_tool("remove_task_fact", {"task_id": "inc", "item_id": 1})
-        assert removed.structured_content["value"] == "[HOST_1]"  # type: ignore[index]
+        assert removed.structured_content["value"] == "[HOST_1]"
         missing = await cloud.call_tool("remove_task_fact", {"task_id": "inc", "item_id": 99})
         assert missing.is_error and "No item 99" in text_of(missing)
     assert HOST.encode() not in _raw_bytes(db)
@@ -275,7 +280,7 @@ def test_cli_refuses_wrong_key(tmp_path: Path) -> None:
     HandoffStore(db, cipher=FernetCipher(Fernet.generate_key().decode())).db.close()
     env = {**get_default_environment(), "HANDOFF_KEY": Fernet.generate_key().decode()}
     done = subprocess.run(
-        [PY, "-m", "servers.privacy_handoff", "--db", str(db)],
+        [PY, "-m", "mcp_suite.servers.privacy_handoff", "--db", str(db)],
         cwd=ROOT,
         env=env,
         capture_output=True,

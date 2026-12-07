@@ -27,7 +27,7 @@ async def main() -> None:
         command=sys.executable,
         args=[
             "-m",
-            "servers.auto_healer",
+            "mcp_suite.servers.auto_healer",
             "--db",
             str(db),
             "--model-id",

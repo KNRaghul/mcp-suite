@@ -69,6 +69,7 @@ Ollama ──▶ mcp-privacy-handoff --mode local ─┘
 | `get_handoff_state` | `task_id: str` | (none) | the envelope |
 | `list_tasks` | (none) | `status`, `limit: int` (1–500, default 50) | `{mode, tasks: [{task_id, goal, status, updated_at, item_counts}]}` |
 | `resolve_token` *(local only)* | `token: str` | (none) | `{token, kind, value, created_at}` |
+| `get_audit_log` *(local only)* | (none) | `task_id: str`, `limit: int` (1–500, default 50) | `{enabled, entries: [{at, mode, action, task_id, item_id, auto_upgraded, detail}]}`, newest first |
 
 All tools return `structuredContent` plus the same JSON as text. Errors (`Unknown task_id`,
 invalid section, ...) come back as `isError` results with one-line messages.
@@ -76,12 +77,45 @@ invalid section, ...) come back as `isError` results with one-line messages.
 ## CLI
 
 ```text
-mcp-privacy-handoff --mode cloud|local [--db PATH] [--scrub-variants]
+mcp-privacy-handoff --mode cloud|local [--db PATH] [--scrub-variants] [--audit]
                     [--transport stdio|streamable-http] [--host H] [--port 8102] [--auth-token T]
 # env: HANDOFF_MODE (default cloud: the safe default), HANDOFF_DB (default ~/.local/share/mcp-suite/handoff.db),
-#      HANDOFF_KEY (Fernet key: encryption at rest), HANDOFF_SCRUB_VARIANTS=1, MCP_AUTH_TOKEN
+#      HANDOFF_KEY (Fernet key: encryption at rest), HANDOFF_SCRUB_VARIANTS=1, HANDOFF_AUDIT=1,
+#      MCP_AUTH_TOKEN
 # Local mode over HTTP on a non-loopback host refuses to start without an auth token.
 ```
+
+## Audit trail (0.3.0)
+
+Start either side with `--audit` (or `HANDOFF_AUDIT=1`) and every tool call writes a row to
+the `audit_log` table: time, side (`cloud`/`local`), action (`create_task`, `update_task`,
+`add_fact`, `remove_fact`, `read_state`, `list_tasks`, `resolve_token`), task id, item id,
+whether the secret scan auto-upgraded the tier, and a short detail such as
+`section=next_steps tier=local_only`. **Values are never recorded.** Read it from the local
+side with `get_audit_log` (the tool doesn't exist on the cloud side). Auditing is off by
+default; give both sides the flag to record both.
+
+## Key rotation and migration (0.3.0)
+
+`mcp-handoff-keytool` works on the database offline:
+
+```bash
+# 1. Stop BOTH handoff servers (cloud and local).
+# 2. Optional backup (consistent even with WAL):
+sqlite3 ~/.local/share/mcp-suite/handoff.db ".backup handoff.db.bak"
+# 3a. Rotate an encrypted database to a new key:
+HANDOFF_KEY=<current> HANDOFF_NEW_KEY=<new> mcp-handoff-keytool rotate [--db PATH]
+# 3b. or encrypt a plaintext (v0.1 / v0.2) database:
+HANDOFF_NEW_KEY=<new> mcp-handoff-keytool encrypt [--db PATH]
+# 4. Restart both servers with HANDOFF_KEY=<new>.
+```
+
+Goals, item values, token values and aliases are re-encrypted and every lookup digest is
+recomputed in one transaction, so the file ends up entirely on the new key or unchanged (a
+wrong current key changes nothing). Keys come only from the environment, never argv. If a
+server was left running, it notices the changed key on its next write and refuses it with
+`restart it with the new HANDOFF_KEY`, so nothing is written under the old key or in
+plaintext. There is deliberately no plaintext export or import.
 
 ## Claude Desktop (`claude_desktop_config.json`)
 
@@ -112,7 +146,7 @@ import sys, anyio
 from mcp import ClientSession, StdioServerParameters, stdio_client
 
 local = StdioServerParameters(
-    command=sys.executable, args=["-m", "servers.privacy_handoff", "--mode", "local"]
+    command=sys.executable, args=["-m", "mcp_suite.servers.privacy_handoff", "--mode", "local"]
 )
 
 

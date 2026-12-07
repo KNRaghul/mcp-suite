@@ -26,7 +26,7 @@ jobs:
           uv pip install --python .venv/bin/python -e ".[dev]"
       - run: .venv/bin/ruff check .
       - run: .venv/bin/ruff format --check .
-      - run: .venv/bin/mypy servers/ shared/
+      - run: .venv/bin/mypy src/ tests/ scripts/
 
   test:
     name: Tests (Python ${{ matrix.python }}, ${{ matrix.os }})
